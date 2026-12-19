@@ -36,6 +36,8 @@ jobs:
           mkdir -p /tmp/discpad-classes
           javac -d /tmp/discpad-classes android/app/src/main/java/br/discnet/discpad/{PadState,PadConnection}.java tests/PadStateTest.java
           java -cp /tmp/discpad-classes br.discnet.discpad.PadStateTest
+      - name: Install Android command-line tools
+        uses: android-actions/setup-android@v3
       - name: Prepare Android SDK
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - name: Compile native Android APK
