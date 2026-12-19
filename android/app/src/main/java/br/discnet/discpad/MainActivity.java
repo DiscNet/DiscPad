@@ -23,7 +23,9 @@ public final class MainActivity extends Activity implements PadConnection.Listen
     private TextView status;
     private Button connect;
     private EditText host, port, code;
-    private boolean active;
+    private boolean active, usbMode;
+    private String retryCode="";
+    private RadioGroup transport;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -33,13 +35,14 @@ public final class MainActivity extends Activity implements PadConnection.Listen
     @Override public void onResume() { super.onResume(); active=true; }
     @Override public void onPause() {
         active=false;
+        retryCode="";
         disconnect();
         showPairing("Conexão encerrada ao sair do aplicativo.");
         super.onPause();
     }
     @Override protected void onDestroy() { disconnect(); super.onDestroy(); }
     @Override public void onBackPressed() {
-        if(session!=null || pad!=null) { disconnect(); showPairing(""); }
+        if(session!=null || pad!=null) { retryCode=""; disconnect(); showPairing(""); }
         else super.onBackPressed();
     }
     @Override public void onWindowFocusChanged(boolean hasFocus) {
@@ -84,6 +87,7 @@ public final class MainActivity extends Activity implements PadConnection.Listen
         pad=null;
         getWindow().getDecorView().setSystemUiVisibility(0);
         SharedPreferences prefs=getPreferences(MODE_PRIVATE);
+        usbMode=prefs.getBoolean("usbMode",false);
         // Keep only the endpoint. The pairing key is not persisted.
         ScrollView scroll=new ScrollView(this);
         scroll.setFillViewport(true); scroll.setBackgroundColor(BG);
@@ -102,7 +106,7 @@ public final class MainActivity extends Activity implements PadConnection.Listen
         intro.addView(brand);
         TextView desc=text("Seu celular, seu controle.",18,ACCENT,false);
         intro.addView(desc);
-        TextView info=text("Inicie o receptor DiscPad no Linux. Conecte os dispositivos à mesma rede ou use o compartilhamento USB do Android. Digite o IP, a porta e o código exibidos no terminal.",14,MUTED,false);
+        TextView info=text("",14,MUTED,false);
         info.setLineSpacing(dp(4),1f);
         LinearLayout.LayoutParams infop=new LinearLayout.LayoutParams(-1,-2);
         infop.topMargin=dp(14); intro.addView(info,infop);
@@ -113,10 +117,35 @@ public final class MainActivity extends Activity implements PadConnection.Listen
         form.setBackground(shape(PANEL,0xff30313a,15));
         layout.addView(form,new LinearLayout.LayoutParams(0,-2,1.10f));
         form.addView(text("Conectar ao Linux",20,INK,true));
+        transport=new RadioGroup(this);
+        transport.setOrientation(LinearLayout.HORIZONTAL);
+        RadioButton wifi=new RadioButton(this), usb=new RadioButton(this);
+        wifi.setId(View.generateViewId()); usb.setId(View.generateViewId());
+        wifi.setText("Wi-Fi / rede"); usb.setText("USB direto");
+        wifi.setTextColor(INK); usb.setTextColor(INK);
+        transport.addView(wifi,new RadioGroup.LayoutParams(0,dp(48),1));
+        transport.addView(usb,new RadioGroup.LayoutParams(0,dp(48),1));
+        form.addView(transport);
+        transport.check(usbMode?usb.getId():wifi.getId());
         host=field("192.168.1.10",prefs.getString("host",""),InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         port=field("27182",prefs.getString("port","27182"),InputType.TYPE_CLASS_NUMBER);
-        code=field("Código de 16 caracteres","",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        labelField(form,"Endereço IP do PC",host);
+        code=field("Código de 16 caracteres",retryCode,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        LinearLayout addressGroup=new LinearLayout(this);
+        addressGroup.setOrientation(LinearLayout.VERTICAL);
+        form.addView(addressGroup,new LinearLayout.LayoutParams(-1,-2));
+        labelField(addressGroup,"Endereço IP do PC",host);
+        Runnable refreshMode=()->{
+            addressGroup.setVisibility(usbMode?View.GONE:View.VISIBLE);
+            info.setText(usbMode
+                ?"Conecte o cabo de dados e autorize a depuração USB no seu PC. Inicie discpad-receiver --usb no Linux. Digite a porta e o código do terminal. Não é necessário Wi-Fi."
+                :"Inicie discpad-receiver no Linux. Use a mesma rede Wi-Fi ou compartilhamento USB e digite o IP, a porta e o código do terminal.");
+        };
+        refreshMode.run();
+        transport.setOnCheckedChangeListener((group,id)->{
+            usbMode=id==usb.getId();
+            prefs.edit().putBoolean("usbMode",usbMode).apply();
+            refreshMode.run();
+        });
         labelField(form,"Porta",port); labelField(form,"Código de pareamento",code);
         connect=new Button(this);
         connect.setText("Conectar"); connect.setAllCaps(false); connect.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
@@ -130,7 +159,7 @@ public final class MainActivity extends Activity implements PadConnection.Listen
         setContentView(scroll);
     }
     private void connect() {
-        String address=host.getText().toString().trim();
+        String address=usbMode?"127.0.0.1":host.getText().toString().trim();
         String key=code.getText().toString().trim().toLowerCase(Locale.ROOT);
         int p;
         try { p=Integer.parseInt(port.getText().toString().trim()); }
@@ -138,10 +167,16 @@ public final class MainActivity extends Activity implements PadConnection.Listen
         if(address.isEmpty() || p<1 || p>65535 || !key.matches("[0-9a-f]{16}")) {
             status.setText("Confira o IP, a porta e o código de 16 caracteres."); return;
         }
-        getPreferences(MODE_PRIVATE).edit().putString("host",address).putString("port",Integer.toString(p)).apply();
+        SharedPreferences.Editor prefs=getPreferences(MODE_PRIVATE).edit()
+            .putBoolean("usbMode",usbMode).putString("port",Integer.toString(p));
+        if(!usbMode) prefs.putString("host",address);
+        prefs.apply();
+        retryCode=key;
         InputMethodManager imm=(InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE);
         if(imm!=null) imm.hideSoftInputFromWindow(code.getWindowToken(),0);
-        connect.setEnabled(false); status.setText("Conectando…");
+        connect.setEnabled(false);
+        for(int i=0;i<transport.getChildCount();i++) transport.getChildAt(i).setEnabled(false);
+        status.setText(usbMode?"Conectando via USB…":"Conectando…");
         session=new PadConnection(address,p,key,this);
         session.start();
     }
@@ -149,7 +184,7 @@ public final class MainActivity extends Activity implements PadConnection.Listen
         runOnUiThread(()->{
             if(session!=source || !active) return;
             pad=new GamepadView(this,source,()->{
-                disconnect(); showPairing("Desconectado.");
+                retryCode=""; disconnect(); showPairing("Desconectado.");
             });
             setContentView(pad); immersive();
         });
@@ -157,7 +192,7 @@ public final class MainActivity extends Activity implements PadConnection.Listen
     @Override public void ended(PadConnection source,String message) {
         runOnUiThread(()->{
             if(session!=source) return;
-            session=null; showPairing(message);
+            session=null; showPairing(usbMode?message+" Confira o cabo e o receiver --usb, depois toque em Conectar.":message);
         });
     }
     private void disconnect() {

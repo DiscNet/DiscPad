@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import shutil
 import socket
 import struct
 import subprocess
@@ -287,9 +288,65 @@ def local_addresses() -> list[str]:
         return []
 
 
+class UsbLink:
+    """Own only the reverse mapping created by this receiver on one USB phone."""
+    def __init__(self, port, run=subprocess.run):
+        self.endpoint = f"tcp:{port}"
+        self.run = run
+        self.serial = None
+        self.owned = False
+        self.last_message = None
+
+    def adb(self, *args):
+        result = self.run(["adb", "-d", *args], capture_output=True, text=True,
+                          timeout=4, check=False)
+        if result.returncode:
+            raise RuntimeError((result.stderr or result.stdout).strip() or "ADB indisponível")
+        return result.stdout.strip()
+
+    def ensure(self):
+        serial = self.adb("get-serialno")
+        if not serial or serial == "unknown":
+            raise RuntimeError("Nenhum celular USB autorizado")
+        if self.serial is not None and self.serial != serial:
+            raise RuntimeError("Conecte novamente o celular original ou reinicie o receiver")
+        self.serial = serial
+        for line in self.adb("reverse", "--list").splitlines():
+            fields = line.split()
+            if len(fields) >= 2 and fields[-2] == self.endpoint:
+                if fields[-1] != self.endpoint:
+                    raise RuntimeError(f"{self.endpoint} já está em uso por outro túnel; escolha outra porta")
+                return
+        self.adb("reverse", "--no-rebind", self.endpoint, self.endpoint)
+        self.owned = True
+
+    def poll(self):
+        try:
+            self.ensure()
+            message = "USB pronto. Escolha USB direto no aplicativo."
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+            message = f"Aguardando USB: {exc}. Autorize a depuração USB e conecte apenas um celular."
+        if message != self.last_message:
+            print(message, flush=True)
+            self.last_message = message
+
+    def close(self):
+        if not self.owned:
+            return
+        try:
+            if self.adb("get-serialno") == self.serial:
+                for line in self.adb("reverse", "--list").splitlines():
+                    if line.split()[-2:] == [self.endpoint, self.endpoint]:
+                        self.adb("reverse", "--remove", self.endpoint)
+                        break
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            pass
+
+
 def main():
     parser = argparse.ArgumentParser(description="DiscPad — gamepad virtual para Linux")
-    parser.add_argument("--bind", default="0.0.0.0", help="IP local de escuta (IPv4)")
+    parser.add_argument("--bind", default=None, help="IP local de escuta (IPv4)")
+    parser.add_argument("--usb", action="store_true", help="USB direto via ADB Reverse (só loopback)")
     parser.add_argument("--port", type=int, default=PORT, help="Porta TCP (padrão 27182)")
     parser.add_argument("--dry-run", action="store_true", help="Testar sem /dev/uinput")
     parser.add_argument("--analog-triggers", action="store_true",
@@ -298,6 +355,12 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("porta inválida")
+    if args.usb and args.bind not in (None, "127.0.0.1"):
+        parser.error("--usb aceita apenas --bind 127.0.0.1")
+    if args.usb and not shutil.which("adb"):
+        parser.error("Instale android-tools (CachyOS/Arch: sudo pacman -S android-tools)")
+    args.bind = args.bind or ("127.0.0.1" if args.usb else "0.0.0.0")
+    usb = UsbLink(args.port) if args.usb else None
     try:
         pad = DryPad() if args.dry_run else VirtualPad(analog_triggers=args.analog_triggers, enable_mouse=not args.no_mouse)
     except OSError as exc:
@@ -313,14 +376,23 @@ def main():
             server.listen(2)
             print("\nDiscPad — receptor Linux" + (" (teste)" if args.dry_run else ""))
             print(f"Porta: {args.port}\nCódigo de pareamento: {key}")
-            print("Endereços disponíveis:")
-            for addr in local_addresses():
-                print(f"  {addr}")
+            if usb:
+                print("Modo USB direto — sem Wi-Fi ou internet")
+                server.settimeout(2)
+            else:
+                print("Endereços disponíveis:")
+                for addr in local_addresses():
+                    print(f"  {addr}")
             if args.bind != "0.0.0.0":
                 print(f"Escutando apenas: {args.bind}")
             print("Aguardando o celular. Ctrl+C para encerrar.\n", flush=True)
             while True:
-                client, address = server.accept()
+                if usb:
+                    usb.poll()
+                try:
+                    client, address = server.accept()
+                except socket.timeout:
+                    continue
                 with client:
                     print(f"Conexão de {address[0]}", flush=True)
                     try:
@@ -338,7 +410,11 @@ def main():
         print(f"Erro no receptor: {exc}", file=sys.stderr)
         return 1
     finally:
-        pad.close()
+        try:
+            if usb:
+                usb.close()
+        finally:
+            pad.close()
     return 0
 
 

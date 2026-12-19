@@ -2,7 +2,7 @@
 
 Transforme um celular Android em um controle de jogos nativo para Linux.
 
-**Versão 0.2.0 (prévia de desenvolvimento)** · [APK e releases](https://github.com/DiscNet/DiscPad/releases) · [Compilações](https://github.com/DiscNet/DiscPad/actions)
+**Versão 0.3.0 (prévia de desenvolvimento)** · [APK e releases](https://github.com/DiscNet/DiscPad/releases) · [Compilações](https://github.com/DiscNet/DiscPad/actions)
 
 ## Recursos
 
@@ -12,11 +12,11 @@ Transforme um celular Android em um controle de jogos nativo para Linux.
 - Touchpad central para mover o mouse, toque para clicar e dois dedos para clique direito; botões para arrastar e clicar. Mouse virtual separado do gamepad.
 - 60 atualizações por segundo por TCP, com desafio HMAC para pareamento e watchdog de 750 ms no receptor.
 - Controle virtual Linux via /dev/uinput, sem servidor de Windows ou Wine.
-- Wi-Fi local ou compartilhamento de rede USB (tethering).
+- Wi-Fi local, compartilhamento de rede USB (tethering) e USB direto via ADB Reverse.
 
 O DiscPad cria um gamepad genérico Linux no padrão evdev. Ele não se apresenta como um DualShock 4 de hardware: touchpad HID com coordenadas absolutas, giroscópio, vibração, Bluetooth HID e USB HID direto ainda não foram implementados. Os gatilhos são digitais por padrão no Linux para evitar mapeamento incorreto dos eixos de analógico. Se o jogo exigir gatilhos como eixos, use `--analog-triggers`. Use `--no-mouse` se não desejar o mouse virtual. A compatibilidade com jogos depende de SDL/Steam Input e do suporte a gamepads.
 
-## Atualizar da versão 0.1.0
+## Atualizar de uma versão anterior
 
 Encerre o receptor antigo (Ctrl+C). Na pasta DiscPad existente:
 
@@ -26,7 +26,7 @@ sudo bash linux/install.sh
 discpad-receiver
 ```
 
-Instale o novo APK 0.2.0. Se o Android informar conflito de assinatura, desinstale a versão anterior e instale a nova. Reconfigure o controle no jogo/Steam Input caso ele tenha memorizado os antigos eixos de gatilho; o novo receptor expõe quatro eixos de analógico, direcionais e gatilhos digitais. O receptor 0.2.0 aceita o app anterior, mas o app novo precisa do receptor atualizado.
+Instale o novo APK 0.3.0. Se o Android informar conflito de assinatura, desinstale a versão anterior e instale a nova. Reconfigure o controle no jogo/Steam Input caso ele tenha memorizado os antigos eixos de gatilho; o novo receptor expõe quatro eixos de analógico, direcionais e gatilhos digitais. O protocolo DP02 continua compatível com a versão 0.2.0; para a configuração automática do USB, atualize o receptor.
 
 ## Instalar no CachyOS / Arch Linux
 
@@ -56,7 +56,23 @@ python3 linux/receiver.py --dry-run
 5. Abra o DiscPad, digite as informações e toque em **Conectar**.
 6. O dispositivo **DiscPad Virtual Gamepad** permanece disponível enquanto o receptor roda. Abra o jogo ou configure a entrada genérica no Steam Input.
 
-### USB
+### USB direto (novo)
+
+Funciona sem roteador, sem Wi-Fi e sem dados móveis, pela conexão física ADB. Não exige root. Instale o ADB uma vez no CachyOS/Arch:
+
+```bash
+sudo pacman -S android-tools
+```
+
+1. No Android, habilite as opções do desenvolvedor e a depuração USB. Use um cabo de dados e autorize apenas seu próprio PC quando o Android pedir.
+2. Encerre o receiver antigo (Ctrl+C), atualize o repositório com `git pull` e rode `sudo bash linux/install.sh`.
+3. Execute `discpad-receiver --usb` sem sudo. O receptor escuta somente em 127.0.0.1, configura o ADB Reverse automaticamente e mostra o código de pareamento. Conecte apenas um celular via USB.
+4. No app 0.3.0 selecione **USB direto**, digite o código e toque em Conectar. Não é necessário IP. A porta padrão é 27182.
+5. Se o cabo desconectar, o receptor solta os comandos e reconfigura o túnel quando o mesmo celular volta. No app, toque novamente em Conectar. O código permanece na memória enquanto o aplicativo estiver aberto.
+
+Se o ADB indicar falta de permissão, verifique as regras udev do pacote android-udev (se necessário instale-o com o pacman) e reconecte o celular. Para outra porta use `discpad-receiver --usb --port 27183` e informe a mesma porta no app. O modo USB direto não é um dispositivo HID USB: usa ADB como transporte e uinput no Linux. Desative a depuração USB quando não estiver usando.
+
+### USB por compartilhamento de rede (sem ADB)
 
 O compartilhamento de rede USB do Android cria uma interface de rede no Linux (não é emulação HID USB direta). Conecte um cabo de dados, ative o compartilhamento USB nas configurações do Android e use o IP da nova interface exibida pelo receptor. Não precisa de depuração USB, root no celular nem acesso à Internet.
 
