@@ -1,0 +1,80 @@
+name: Build DiscPad
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m unittest discover -s tests -v
+      - run: bash -n linux/install.sh linux/uninstall.sh
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Test binary protocol
+        run: |
+          mkdir -p /tmp/discpad-classes
+          javac -d /tmp/discpad-classes android/app/src/main/java/br/discnet/discpad/{PadState,PadConnection}.java tests/PadStateTest.java
+          java -cp /tmp/discpad-classes br.discnet.discpad.PadStateTest
+      - name: Prepare Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Compile native Android APK
+        working-directory: android
+        run: gradle --no-daemon :app:assembleDebug
+      - name: Verify signed APK
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/DiscPad-0.1.0.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/DiscPad-0.1.0.apk
+          cd dist
+          sha256sum DiscPad-0.1.0.apk > DiscPad-0.1.0.apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DiscPad-Android
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [test-linux, build-android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: DiscPad-Android
+          path: dist
+      - name: Publish APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v0.1.0-${GITHUB_SHA:0:7}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/DiscPad-0.1.0.apk dist/DiscPad-0.1.0.apk.sha256 --clobber
+          else
+            gh release create "$tag" dist/DiscPad-0.1.0.apk dist/DiscPad-0.1.0.apk.sha256 \
+              --target "$GITHUB_SHA" --prerelease --title "DiscPad 0.1.0 (${GITHUB_SHA:0:7})" \
+              --notes "Primeira versão de testes. APK Android nativo + receptor Linux. Consulte o README para instalação."
+          fi

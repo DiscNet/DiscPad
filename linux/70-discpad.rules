@@ -1,0 +1,2 @@
+# Grant access to the active local desktop session, not to all users.
+SUBSYSTEM=="misc", KERNEL=="uinput", TAG+="uaccess", OPTIONS+="static_node=uinput"
