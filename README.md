@@ -2,18 +2,31 @@
 
 Transforme um celular Android em um controle de jogos nativo para Linux.
 
-**Versão 0.1.0 (prévia de desenvolvimento)** · [APK e releases](https://github.com/DiscNet/DiscPad/releases) · [Compilações](https://github.com/DiscNet/DiscPad/actions)
+**Versão 0.2.0 (prévia de desenvolvimento)** · [APK e releases](https://github.com/DiscNet/DiscPad/releases) · [Compilações](https://github.com/DiscNet/DiscPad/actions)
 
 ## Recursos
 
 - Aplicativo Android nativo em Java, sem WebView e sem dependências de UI.
 - Layout em paisagem: dois analógicos, direcionais com diagonais, quatro botões de ação, L1/R1, L2/R2, SHARE, OPTIONS, HOME, L3/R3 e botão auxiliar.
-- Multitoque, zona morta radial e retorno automático dos analógicos.
+- Multitoque, analógicos com origem no toque, zona morta radial e retorno automático.
+- Touchpad central para mover o mouse, toque para clicar e dois dedos para clique direito; botões para arrastar e clicar. Mouse virtual separado do gamepad.
 - 60 atualizações por segundo por TCP, com desafio HMAC para pareamento e watchdog de 750 ms no receptor.
 - Controle virtual Linux via /dev/uinput, sem servidor de Windows ou Wine.
 - Wi-Fi local ou compartilhamento de rede USB (tethering).
 
-O DiscPad cria um gamepad genérico Linux no padrão evdev. Ele não se apresenta como um DualShock 4 de hardware: touchpad com coordenadas, giroscópio, vibração, Bluetooth HID e USB HID direto ainda não foram implementados. Os gatilhos são digitais no aplicativo (0% ou 100%, enviados como eixos). A compatibilidade com jogos depende de SDL/Steam Input e do suporte a gamepads.
+O DiscPad cria um gamepad genérico Linux no padrão evdev. Ele não se apresenta como um DualShock 4 de hardware: touchpad HID com coordenadas absolutas, giroscópio, vibração, Bluetooth HID e USB HID direto ainda não foram implementados. Os gatilhos são digitais por padrão no Linux para evitar mapeamento incorreto dos eixos de analógico. Se o jogo exigir gatilhos como eixos, use `--analog-triggers`. Use `--no-mouse` se não desejar o mouse virtual. A compatibilidade com jogos depende de SDL/Steam Input e do suporte a gamepads.
+
+## Atualizar da versão 0.1.0
+
+Encerre o receptor antigo (Ctrl+C). Na pasta DiscPad existente:
+
+```bash
+git pull
+sudo bash linux/install.sh
+discpad-receiver
+```
+
+Instale o novo APK 0.2.0. Se o Android informar conflito de assinatura, desinstale a versão anterior e instale a nova. Reconfigure o controle no jogo/Steam Input caso ele tenha memorizado os antigos eixos de gatilho; o novo receptor expõe quatro eixos de analógico, direcionais e gatilhos digitais. O receptor 0.2.0 aceita o app anterior, mas o app novo precisa do receptor atualizado.
 
 ## Instalar no CachyOS / Arch Linux
 
@@ -89,15 +102,16 @@ tests/         testes de transporte e mapeamento
 .github/       CI e publicação do APK
 ```
 
-## Protocolo DP01
+## Protocolo DP01 / DP02
 
 TCP, porta 27182 por padrão. Um único celular por receptor.
 
 1. O servidor envia 20 bytes: ASCII DP01 + nonce aleatório de 16 bytes.
-2. O cliente responde HMAC-SHA256 desses 20 bytes, usando o código de pareamento (ASCII minúsculo) como chave.
+2. O cliente DP01 responde HMAC-SHA256 desses 20 bytes. O cliente DP02 troca o prefixo para DP02 antes de calcular o HMAC; o servidor verifica ambos. A chave é o código de pareamento (ASCII minúsculo).
 3. Servidor responde 0x01 (aceito) ou 0x00 (recusado).
-4. Cada pacote de estado tem 14 bytes big-endian: mask u32, LX/LY/RX/RY i16, LT/RT u8. Mask bits 0–11: south/east/west/north/L1/R1/share/options/L3/R3/home/aux. Bits 12–15: cima/baixo/esquerda/direita. Valores dos eixos: -32767 a 32767; gatilhos 0 a 255.
-5. A cada 30 pacotes, o servidor confirma com 0x02. Sem receber um pacote completo por 750 ms, encerra a conexão e neutraliza o controle.
+4. O pacote legado DP01 tem 14 bytes big-endian: mask u32, LX/LY/RX/RY i16, LT/RT u8. Mask bits 0–11: south/east/west/north/L1/R1/share/options/L3/R3/home/aux. Bits 12–15: cima/baixo/esquerda/direita. Valores dos eixos: -32767 a 32767; gatilhos 0 a 255.
+5. DP02 acrescenta 7 bytes: deslocamento relativo de mouse X/Y i16, botões de mouse u8 (bits 0 e 1), cliques pendentes esquerdo/direito u8. Total: 21 bytes. O deslocamento e os cliques são consumidos uma vez; os botões são estados de retenção.
+6. A cada 30 pacotes, o servidor confirma com 0x02. Sem receber um pacote completo por 750 ms, encerra a conexão e neutraliza o controle.
 
 O código é aleatório a cada inicialização e não é transmitido diretamente. O HMAC autentica o pareamento; os estados seguintes não são criptografados. Use somente em rede local confiável e não exponha a porta à Internet.
 

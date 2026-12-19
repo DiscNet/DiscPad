@@ -17,8 +17,12 @@ from dataclasses import dataclass
 
 PORT = 27182
 MAGIC = b"DP01"
-FRAME = struct.Struct("!IhhhhBB")
-EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
+FRAME_V1 = struct.Struct("!IhhhhBB")
+FRAME = struct.Struct("!IhhhhBBhhBBB")
+EV_SYN, EV_KEY, EV_REL, EV_ABS = 0, 1, 2, 3
+REL_X, REL_Y = 0, 1
+BTN_LEFT, BTN_RIGHT = 0x110, 0x111
+BTN_TL2, BTN_TR2 = 0x138, 0x139
 SYN_REPORT = 0
 ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ = range(6)
 ABS_HAT0X, ABS_HAT0Y = 0x10, 0x11
@@ -39,12 +43,22 @@ class State:
     ry: int = 0
     lt: int = 0
     rt: int = 0
+    dx: int = 0
+    dy: int = 0
+    mouse: int = 0
+    left_taps: int = 0
+    right_taps: int = 0
 
     @classmethod
     def decode(cls, frame: bytes) -> State:
-        b, lx, ly, rx, ry, lt, rt = FRAME.unpack(frame)
+        if len(frame) == FRAME_V1.size:
+            b, lx, ly, rx, ry, lt, rt = FRAME_V1.unpack(frame)
+            dx = dy = mouse = left = right = 0
+        else:
+            b, lx, ly, rx, ry, lt, rt, dx, dy, mouse, left, right = FRAME.unpack(frame)
         return cls(b & 0xffff, max(-32767, lx), max(-32767, ly),
-                   max(-32767, rx), max(-32767, ry), lt, rt)
+                   max(-32767, rx), max(-32767, ry), lt, rt,
+                   dx, dy, mouse & 3, min(left, 4), min(right, 4))
 
     def axes(self) -> tuple[int, ...]:
         b = self.buttons
@@ -56,16 +70,24 @@ class State:
 NEUTRAL = State()
 
 
-def changes(previous: State, current: State):
+def changes(previous: State, current: State, analog_triggers=False, force=False):
     """Translate a snapshot to changed evdev events, ending with SYN_REPORT."""
     events = []
     for bit, key in enumerate(BUTTONS):
         old = (previous.buttons >> bit) & 1
         new = (current.buttons >> bit) & 1
-        if old != new:
+        if force or old != new:
             events.append((EV_KEY, key, new))
+    for key, old, new in ((BTN_TL2, previous.lt, current.lt),
+                          (BTN_TR2, previous.rt, current.rt)):
+        if force or bool(old) != bool(new):
+            events.append((EV_KEY, key, int(bool(new))))
     for key, old, new in zip(AXES, previous.axes(), current.axes()):
-        if old != new:
+        # Digital triggers by default: generic game readers may otherwise treat
+        # unsigned ABS_Z as the right-stick X, giving a permanent left input.
+        if key in (ABS_Z, ABS_RZ) and not analog_triggers:
+            continue
+        if force or old != new:
             events.append((EV_ABS, key, new))
     if events:
         events.append((EV_SYN, SYN_REPORT, 0))
@@ -81,39 +103,102 @@ def _iow_int(number: int) -> int:
     return (1 << 30) | (4 << 16) | _io(number)
 
 
+def mouse_changes(previous: int, state: State):
+    events = []
+    if state.dx:
+        events.append((EV_REL, REL_X, state.dx))
+    if state.dy:
+        events.append((EV_REL, REL_Y, state.dy))
+    for bit, key in enumerate((BTN_LEFT, BTN_RIGHT)):
+        old, new = (previous >> bit) & 1, (state.mouse >> bit) & 1
+        if old != new:
+            events.append((EV_KEY, key, new))
+    if events:
+        events.append((EV_SYN, SYN_REPORT, 0))
+    for bit, key, count in ((0, BTN_LEFT, state.left_taps), (1, BTN_RIGHT, state.right_taps)):
+        if not state.mouse & (1 << bit):
+            for _ in range(count):
+                events.extend(((EV_KEY, key, 1), (EV_SYN, SYN_REPORT, 0),
+                               (EV_KEY, key, 0), (EV_SYN, SYN_REPORT, 0)))
+    return events
+
+
+def send_events(fd, events):
+    data = b"".join(INPUT_EVENT.pack(0, 0, ev, code, value) for ev, code, value in events)
+    if data and os.write(fd, data) != len(data):
+        raise OSError("Escrita incompleta no dispositivo virtual")
+
+
+class VirtualMouse:
+    def __init__(self, path):
+        self.fd = os.open(path, os.O_WRONLY | os.O_CLOEXEC)
+        self.buttons = 0
+        try:
+            for event in (EV_KEY, EV_REL):
+                fcntl.ioctl(self.fd, _iow_int(100), event)
+            for key in (BTN_LEFT, BTN_RIGHT):
+                fcntl.ioctl(self.fd, _iow_int(101), key)
+            for axis in (REL_X, REL_Y):
+                fcntl.ioctl(self.fd, _iow_int(102), axis)
+            config = INPUT_CONFIG.pack(b"DiscPad Touchpad Mouse", 0x06, 0, 0, 1, 0, *([0]*256))
+            if os.write(self.fd, config) != len(config):
+                raise OSError("Falha ao configurar mouse virtual")
+            fcntl.ioctl(self.fd, _io(1))
+        except BaseException:
+            os.close(self.fd)
+            raise
+
+    def apply(self, state):
+        send_events(self.fd, mouse_changes(self.buttons, state))
+        self.buttons = state.mouse
+
+    def close(self):
+        try:
+            try:
+                self.apply(NEUTRAL)
+            finally:
+                fcntl.ioctl(self.fd, _io(2))
+        finally:
+            os.close(self.fd)
+
+
 class VirtualPad:
-    def __init__(self, path="/dev/uinput"):
+    def __init__(self, path="/dev/uinput", analog_triggers=False, enable_mouse=True):
         self.fd = os.open(path, os.O_WRONLY | os.O_CLOEXEC)
         self.previous = NEUTRAL
         self.created = False
+        self.analog_triggers = analog_triggers
+        self.mouse = None
         try:
             for event in (EV_KEY, EV_ABS):
                 fcntl.ioctl(self.fd, _iow_int(100), event)  # UI_SET_EVBIT
-            for key in BUTTONS:
+            for key in (*BUTTONS, BTN_TL2, BTN_TR2):
                 fcntl.ioctl(self.fd, _iow_int(101), key)  # UI_SET_KEYBIT
             minimum, maximum, fuzz, flat = ([0] * 64 for _ in range(4))
             for axis, (lo, hi) in zip(AXES, AXIS_RANGES):
+                if axis in (ABS_Z, ABS_RZ) and not analog_triggers:
+                    continue
                 fcntl.ioctl(self.fd, _iow_int(103), axis)  # UI_SET_ABSBIT
                 minimum[axis], maximum[axis] = lo, hi
             config = INPUT_CONFIG.pack(
-                b"DiscPad Virtual Gamepad", 0x06, 0, 0, 1, 0,
+                b"DiscPad Virtual Gamepad", 0x06, 0, 0, 2, 0,
                 *maximum, *minimum, *fuzz, *flat)
             if os.write(self.fd, config) != len(config):
                 raise OSError("Falha ao configurar dispositivo virtual")
             fcntl.ioctl(self.fd, _io(1))  # UI_DEV_CREATE
             self.created = True
+            send_events(self.fd, changes(NEUTRAL, NEUTRAL, self.analog_triggers, force=True))
+            if enable_mouse:
+                self.mouse = VirtualMouse(path)
         except BaseException:
             os.close(self.fd)
             raise
 
     def apply(self, state: State):
-        data = b"".join(INPUT_EVENT.pack(0, 0, ev, code, value)
-                        for ev, code, value in changes(self.previous, state))
-        if data:
-            # All events are sent in one write, including synchronization.
-            if os.write(self.fd, data) != len(data):
-                raise OSError("Escrita incompleta no dispositivo virtual")
+        send_events(self.fd, changes(self.previous, state, self.analog_triggers))
         self.previous = state
+        if self.mouse is not None:
+            self.mouse.apply(state)
 
     def close(self):
         try:
@@ -124,6 +209,8 @@ class VirtualPad:
                     fcntl.ioctl(self.fd, _io(2))  # UI_DEV_DESTROY
         finally:
             os.close(self.fd)
+            if self.mouse is not None:
+                self.mouse.close()
 
 
 class DryPad:
@@ -131,7 +218,7 @@ class DryPad:
         self.previous = NEUTRAL
 
     def apply(self, state: State):
-        if state != self.previous:
+        if state != self.previous or state.dx or state.dy or state.left_taps or state.right_taps:
             print(state, flush=True)
             self.previous = state
 
@@ -165,16 +252,18 @@ def handle_client(sock: socket.socket, key: str, pad, log=print,
         sock.sendall(challenge)
         response = receive_exact(sock, 32, 3)
         expected = hmac.digest(key.encode("ascii"), challenge, hashlib.sha256)
-        if not hmac.compare_digest(response, expected):
+        expected_v2 = hmac.digest(key.encode("ascii"), b"DP02" + challenge[4:], hashlib.sha256)
+        v2 = hmac.compare_digest(response, expected_v2)
+        if not v2 and not hmac.compare_digest(response, expected):
             sock.sendall(b"\x00")
             log("Pareamento recusado: código inválido.")
             return False
         accepted = True
         sock.sendall(b"\x01")
-        log("Celular conectado.")
+        log("Celular conectado (DP02)." if v2 else "Celular conectado (DP01).")
         count = 0
         while True:
-            frame = receive_exact(sock, FRAME.size, idle_timeout)
+            frame = receive_exact(sock, FRAME.size if v2 else FRAME_V1.size, idle_timeout)
             pad.apply(State.decode(frame))
             count += 1
             if count == 30:
@@ -203,11 +292,14 @@ def main():
     parser.add_argument("--bind", default="0.0.0.0", help="IP local de escuta (IPv4)")
     parser.add_argument("--port", type=int, default=PORT, help="Porta TCP (padrão 27182)")
     parser.add_argument("--dry-run", action="store_true", help="Testar sem /dev/uinput")
+    parser.add_argument("--analog-triggers", action="store_true",
+                        help="Expor também eixos Z/RZ de gatilho (mapeamento avançado)")
+    parser.add_argument("--no-mouse", action="store_true", help="Não criar mouse virtual")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("porta inválida")
     try:
-        pad = DryPad() if args.dry_run else VirtualPad()
+        pad = DryPad() if args.dry_run else VirtualPad(analog_triggers=args.analog_triggers, enable_mouse=not args.no_mouse)
     except OSError as exc:
         print(f"Não foi possível abrir /dev/uinput: {exc}\n"
               "No CachyOS, execute sudo bash linux/install.sh e entre novamente na sessão.",

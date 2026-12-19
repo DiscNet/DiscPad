@@ -148,7 +148,7 @@ public final class MainActivity extends Activity implements PadConnection.Listen
     @Override public void connected(PadConnection source) {
         runOnUiThread(()->{
             if(session!=source || !active) return;
-            pad=new GamepadView(this,source::update,()->{
+            pad=new GamepadView(this,source,()->{
                 disconnect(); showPairing("Desconectado.");
             });
             setContentView(pad); immersive();

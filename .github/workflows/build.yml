@@ -54,10 +54,10 @@ jobs:
       - name: Verify signed APK
         run: |
           mkdir -p dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist/DiscPad-0.1.0.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/DiscPad-0.1.0.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/DiscPad-0.2.0.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/DiscPad-0.2.0.apk
           cd dist
-          sha256sum DiscPad-0.1.0.apk > DiscPad-0.1.0.apk.sha256
+          sha256sum DiscPad-0.2.0.apk > DiscPad-0.2.0.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: DiscPad-Android
@@ -80,11 +80,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag="v0.1.0-${GITHUB_SHA:0:7}"
+          tag="v0.2.0-${GITHUB_SHA:0:7}"
           if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/DiscPad-0.1.0.apk dist/DiscPad-0.1.0.apk.sha256 --clobber
+            gh release upload "$tag" dist/DiscPad-0.2.0.apk dist/DiscPad-0.2.0.apk.sha256 --clobber
           else
-            gh release create "$tag" dist/DiscPad-0.1.0.apk dist/DiscPad-0.1.0.apk.sha256 \
-              --target "$GITHUB_SHA" --prerelease --title "DiscPad 0.1.0 (${GITHUB_SHA:0:7})" \
-              --notes "Primeira versão de testes. APK Android nativo + receptor Linux. Consulte o README para instalação."
+            gh release create "$tag" dist/DiscPad-0.2.0.apk dist/DiscPad-0.2.0.apk.sha256 \
+              --target "$GITHUB_SHA" --prerelease --title "DiscPad 0.2.0 (${GITHUB_SHA:0:7})" \
+              --notes "Touchpad de mouse, controles reorganizados e mitigação de entradas presas. Atualize também o receptor Linux."
           fi

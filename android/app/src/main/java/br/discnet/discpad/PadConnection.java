@@ -17,6 +17,31 @@ final class PadConnection implements AutoCloseable {
     private final Listener listener;
     private final AtomicReference<PadState> state = new AtomicReference<>(PadState.NEUTRAL);
     private volatile boolean stopped;
+    private int dx,dy,mouseButtons,leftTaps,rightTaps,sentMouseButtons;
+    synchronized void mouseMove(int x,int y) {
+        dx=Math.max(-32767,Math.min(32767,dx+x));
+        dy=Math.max(-32767,Math.min(32767,dy+y));
+    }
+    synchronized void mouseButtons(int buttons) {
+        int missed=mouseButtons & ~buttons & ~sentMouseButtons;
+        if((missed&1)!=0) mouseTap(false);
+        if((missed&2)!=0) mouseTap(true);
+        mouseButtons=buttons&3;
+    }
+    synchronized void mouseTap(boolean right) {
+        if(right) rightTaps=Math.min(4,rightTaps+1);
+        else leftTaps=Math.min(4,leftTaps+1);
+    }
+    synchronized void resetInputs() {
+        state.set(PadState.NEUTRAL);
+        dx=dy=mouseButtons=leftTaps=rightTaps=sentMouseButtons=0;
+    }
+    private synchronized byte[] frame() {
+        byte[] data=state.get().encode(dx,dy,mouseButtons,leftTaps,rightTaps);
+        sentMouseButtons=mouseButtons;
+        dx=dy=leftTaps=rightTaps=0;
+        return data;
+    }
     private volatile Socket socket;
     private Thread thread;
     PadConnection(String host, int port, String code, Listener listener) {
@@ -44,9 +69,11 @@ final class PadConnection implements AutoCloseable {
                 throw new IOException("Receptor incompatível.");
             Mac mac=Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(code.getBytes(StandardCharsets.US_ASCII),"HmacSHA256"));
+            // DP02 is negotiated inside the authenticated challenge.
+            hello[3]=(byte)'2';
             output.write(mac.doFinal(hello));
             output.flush();
-            if(input.readUnsignedByte()!=1) throw new IOException("Código de pareamento incorreto.");
+            if(input.readUnsignedByte()!=1) throw new IOException("Código incorreto ou receptor antigo. Atualize o Linux para 0.2.0.");
             s.setSoTimeout(1800);
             if(stopped) return;
             listener.connected(this);
@@ -55,7 +82,7 @@ final class PadConnection implements AutoCloseable {
             long next=System.nanoTime();
             int frames=0;
             while(!stopped) {
-                output.write(state.get().encode());
+                output.write(frame());
                 if(++frames==30) {
                     if(input.readUnsignedByte()!=2) throw new IOException("Resposta inválida.");
                     frames=0;
@@ -73,14 +100,14 @@ final class PadConnection implements AutoCloseable {
                 else message=e.getMessage()==null?"Conexão interrompida.":e.getMessage();
             }
         } finally {
-            state.set(PadState.NEUTRAL);
+            resetInputs();
             socket=null;
             listener.ended(this,message);
         }
     }
     @Override public void close() {
         stopped=true;
-        state.set(PadState.NEUTRAL);
+        resetInputs();
         Socket s=socket;
         if(s!=null) try { s.close(); } catch(IOException ignored) {}
         Thread t=thread;
