@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+if [[ -n "${PREFIX:-}" ]] && command -v pkg >/dev/null; then
+  exec bash ../termux/install.sh
+fi
 if [[ "$EUID" -ne 0 ]]; then
   echo "Execute: sudo bash linux/install.sh" >&2; exit 1
 fi

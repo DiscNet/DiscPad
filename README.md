@@ -1,8 +1,8 @@
 # DiscPad
 
-Transforme um celular Android em um controle de jogos nativo para Linux.
+Transforme um celular Android em um controle de jogos para Linux ou outro Android.
 
-**Versão 0.3.0 (prévia de desenvolvimento)** · [APK e releases](https://github.com/DiscNet/DiscPad/releases) · [Compilações](https://github.com/DiscNet/DiscPad/actions)
+**Versão 0.4.0 (prévia de desenvolvimento)** · [APK e releases](https://github.com/DiscNet/DiscPad/releases) · [Compilações](https://github.com/DiscNet/DiscPad/actions)
 
 ## Recursos
 
@@ -12,9 +12,11 @@ Transforme um celular Android em um controle de jogos nativo para Linux.
 - Touchpad central para mover o mouse, toque para clicar e dois dedos para clique direito; botões para arrastar e clicar. Mouse virtual separado do gamepad.
 - 60 atualizações por segundo por TCP, com desafio HMAC para pareamento e watchdog de 750 ms no receptor.
 - Controle virtual Linux via /dev/uinput, sem servidor de Windows ou Wine.
-- Wi-Fi local, compartilhamento de rede USB (tethering) e USB direto via ADB Reverse.
+- Wi-Fi local, compartilhamento de rede USB (tethering) e USB direto via ADB Reverse no Linux.
+- Receiver no Android/Termux com mapeamento de gamepad Android, em dispositivos com acesso autorizado ao uinput.
+- Bluetooth HID: controle e mouse nativos em aparelhos Android 9+ que disponibilizem o perfil HID Device, sem instalar receptor no segundo celular.
 
-O DiscPad cria um gamepad genérico Linux no padrão evdev. Ele não se apresenta como um DualShock 4 de hardware: touchpad HID com coordenadas absolutas, giroscópio, vibração, Bluetooth HID e USB HID direto ainda não foram implementados. Os gatilhos são digitais por padrão no Linux para evitar mapeamento incorreto dos eixos de analógico. Se o jogo exigir gatilhos como eixos, use `--analog-triggers`. Use `--no-mouse` se não desejar o mouse virtual. A compatibilidade com jogos depende de SDL/Steam Input e do suporte a gamepads.
+O DiscPad cria um gamepad genérico Linux no padrão evdev. Ele não se apresenta como um DualShock 4 de hardware: touchpad HID com coordenadas absolutas, giroscópio, vibração e USB HID direto ainda não foram implementados. Os gatilhos são digitais por padrão no Linux para evitar mapeamento incorreto dos eixos de analógico. Se o jogo exigir gatilhos como eixos, use `--analog-triggers`. Use `--no-mouse` se não desejar o mouse virtual. A compatibilidade com jogos depende de SDL/Steam Input e do suporte a gamepads.
 
 ## Atualizar de uma versão anterior
 
@@ -26,7 +28,7 @@ sudo bash linux/install.sh
 discpad-receiver
 ```
 
-Instale o novo APK 0.3.0. Se o Android informar conflito de assinatura, desinstale a versão anterior e instale a nova. Reconfigure o controle no jogo/Steam Input caso ele tenha memorizado os antigos eixos de gatilho; o novo receptor expõe quatro eixos de analógico, direcionais e gatilhos digitais. O protocolo DP02 continua compatível com a versão 0.2.0; para a configuração automática do USB, atualize o receptor.
+Instale o novo APK 0.4.0. Se o Android informar conflito de assinatura, desinstale a versão anterior e instale a nova. Reconfigure o controle no jogo/Steam Input caso ele tenha memorizado os antigos eixos de gatilho; o novo receptor expõe quatro eixos de analógico, direcionais e gatilhos digitais. O protocolo DP02 continua compatível com a versão 0.2.0; para a configuração automática do USB, atualize o receptor.
 
 ## Instalar no CachyOS / Arch Linux
 
@@ -46,6 +48,45 @@ Para testar o transporte sem criar um dispositivo virtual:
 ```bash
 python3 linux/receiver.py --dry-run
 ```
+
+## Receber comandos em outro Android
+
+### Opção 1 — Bluetooth HID (sem root e sem Termux)
+
+Use o APK 0.4.0 no celular que será o **controle** (Android 9 ou superior com suporte ao perfil Bluetooth HID Device). O outro aparelho será o **receptor**, usando o Bluetooth nativo do Android.
+
+1. No aparelho controle, abra o DiscPad e selecione **Bluetooth HID (sem receiver)**.
+2. Autorize o Bluetooth e a visibilidade temporária quando o sistema pedir. Mantenha o DiscPad aberto.
+3. No Android receptor, abra as configurações Bluetooth, procure o aparelho controle e confirme o pareamento nos dois.
+4. Se não conectar automaticamente, toque em **Selecionar aparelho pareado** no DiscPad e escolha o receptor.
+5. Quando a interface de controle aparecer, abra um jogo que aceite gamepads externos no receptor.
+
+O perfil Bluetooth apresenta um controle genérico e um mouse, não um DualShock oficial. Alguns fabricantes desabilitam HID Device no celular transmissor; nesse caso o app exibe erro. O modo Bluetooth é independente de Wi-Fi, USB e Termux. O controle não injeta toques em jogos que não aceitam controles externos. A compatibilidade deve ser validada em cada aparelho/jogo. Ao sair do DiscPad os comandos são neutralizados e a conexão é encerrada.
+
+### Opção 2 — Termux (rede local)
+
+No Android receptor, instale o Termux e execute:
+
+```bash
+pkg update
+pkg install git python
+git clone https://github.com/DiscNet/DiscPad.git
+cd DiscPad
+bash termux/install.sh
+discpad-receiver
+```
+
+Se o repositório já existir, use `git pull` dentro dele antes de executar o instalador novamente, sem sudo. O instalador usa o prefixo do Termux e não altera udev, módulos do kernel nem permissões do Android. O receiver procura tanto `/dev/uinput` quanto `/dev/input/uinput` e usa mapeamento Android (X/Y, Z/RZ, gatilhos e direcional). O aparelho transmissor usa o mesmo APK e o mesmo pareamento Wi-Fi do Linux, com IP do receptor, porta e código de 16 caracteres. Se não aparecer IP no terminal, consulte os detalhes da rede Wi-Fi do receptor; em conexão por hotspot use o endereço da interface correspondente.
+
+**Importante:** um Termux comum normalmente não tem autorização para criar dispositivos virtuais de entrada. O comando acima só controla jogos quando o sistema já permite uinput ao processo. Não é suficiente instalar Python, usar PRoot ou receber pacotes. Se uinput estiver indisponível, o modo Bluetooth HID é a alternativa para jogos compatíveis. Para verificar o transporte sem gerar entradas no Android:
+
+```bash
+discpad-receiver --dry-run
+```
+
+O modo de teste mostra os estados dos botões e dos eixos enviados pelo outro aparelho, mas não controla jogos. Pode-se testar com ambos na mesma rede ou em um hotspot local, sem internet. O USB direto do receiver continua restrito ao Linux; no Android use rede ou Bluetooth.
+
+Desinstalar somente o receiver: `bash termux/uninstall.sh`.
 
 ## Conectar o Android
 
@@ -67,7 +108,7 @@ sudo pacman -S android-tools
 1. No Android, habilite as opções do desenvolvedor e a depuração USB. Use um cabo de dados e autorize apenas seu próprio PC quando o Android pedir.
 2. Encerre o receiver antigo (Ctrl+C), atualize o repositório com `git pull` e rode `sudo bash linux/install.sh`.
 3. Execute `discpad-receiver --usb` sem sudo. O receptor escuta somente em 127.0.0.1, configura o ADB Reverse automaticamente e mostra o código de pareamento. Conecte apenas um celular via USB.
-4. No app 0.3.0 selecione **USB direto**, digite o código e toque em Conectar. Não é necessário IP. A porta padrão é 27182.
+4. No app 0.3.0 ou posterior selecione **USB direto**, digite o código e toque em Conectar. Não é necessário IP. A porta padrão é 27182.
 5. Se o cabo desconectar, o receptor solta os comandos e reconfigura o túnel quando o mesmo celular volta. No app, toque novamente em Conectar. O código permanece na memória enquanto o aplicativo estiver aberto.
 
 Se o ADB indicar falta de permissão, verifique as regras udev do pacote android-udev (se necessário instale-o com o pacman) e reconecte o celular. Para outra porta use `discpad-receiver --usb --port 27183` e informe a mesma porta no app. O modo USB direto não é um dispositivo HID USB: usa ADB como transporte e uinput no Linux. Desative a depuração USB quando não estiver usando.
@@ -113,7 +154,8 @@ A integração do GitHub Actions testa o receptor, compila e verifica a assinatu
 
 ```
 android/       aplicativo Android nativo
-linux/         receptor e instalador Linux
+linux/         receptor compartilhado e instalador Linux
+termux/        instalador e desinstalador para Android
 tests/         testes de transporte e mapeamento
 .github/       CI e publicação do APK
 ```
@@ -133,4 +175,4 @@ O código é aleatório a cada inicialização e não é transmitido diretamente
 
 ## Próximos passos
 
-Validação em dispositivos Android reais e no kernel do CachyOS, mapeamentos Steam/SDL, descoberta local, perfis de layout, sensibilidade configurável, giroscópio, vibração e gatilhos analógicos.
+Validação em dispositivos Android reais (incluindo Bluetooth HID e uinput autorizado) e no kernel do CachyOS, mapeamentos Steam/SDL, descoberta local, perfis de layout, sensibilidade configurável, giroscópio, vibração e gatilhos analógicos.

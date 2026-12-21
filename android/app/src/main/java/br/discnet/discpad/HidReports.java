@@ -1,0 +1,59 @@
+package br.discnet.discpad;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
+/** Generic HID gamepad + mouse. Report IDs are carried by BluetoothHidDevice. */
+final class HidReports {
+    static final int GAMEPAD = 1, MOUSE = 2;
+    // Standard Android-compatible usages: X/Y, Z/Rz, brake/accelerator,
+    // hat switch and the conventional Android gamepad button numbering.
+    private static final int[] ITEMS = {
+        0x05,0x01, 0x09,0x05, 0xa1,0x01, 0x85,GAMEPAD,
+        0x05,0x09, 0x19,0x01, 0x29,0x10, 0x15,0x00, 0x25,0x01,
+        0x75,0x01, 0x95,0x10, 0x81,0x02,
+        0x05,0x01, 0x09,0x39, 0x15,0x00, 0x25,0x07, 0x35,0x00,
+        0x46,0x3b,0x01, 0x65,0x14, 0x75,0x04, 0x95,0x01, 0x81,0x42,
+        0x65,0x00, 0x45,0x00, 0x75,0x04, 0x95,0x01, 0x81,0x03,
+        0x09,0x30, 0x09,0x31, 0x09,0x32, 0x09,0x35,
+        0x16,0x01,0x80, 0x26,0xff,0x7f, 0x75,0x10, 0x95,0x04, 0x81,0x02,
+        0x05,0x02, 0x09,0xc5, 0x09,0xc4, 0x15,0x00, 0x26,0xff,0x00,
+        0x75,0x08, 0x95,0x02, 0x81,0x02, 0xc0,
+        0x05,0x01, 0x09,0x02, 0xa1,0x01, 0x85,MOUSE, 0x09,0x01, 0xa1,0x00,
+        0x05,0x09, 0x19,0x01, 0x29,0x02, 0x15,0x00, 0x25,0x01,
+        0x75,0x01, 0x95,0x02, 0x81,0x02, 0x75,0x06, 0x95,0x01, 0x81,0x03,
+        0x05,0x01, 0x09,0x30, 0x09,0x31, 0x16,0x01,0x80, 0x26,0xff,0x7f,
+        0x75,0x10, 0x95,0x02, 0x81,0x06, 0xc0, 0xc0
+    };
+    static byte[] descriptor() {
+        byte[] data=new byte[ITEMS.length];
+        for (int i=0;i<data.length;i++) data[i]=(byte)ITEMS[i];
+        return data;
+    }
+    private static int axis(int n) { return Math.max(-32767,Math.min(32767,n)); }
+    private static int trigger(int n) { return Math.max(0,Math.min(255,n)); }
+    static int hat(int b) {
+        int x=((b>>PadState.RIGHT)&1)-((b>>PadState.LEFT)&1);
+        int y=((b>>PadState.DOWN)&1)-((b>>PadState.UP)&1);
+        if(y<0) return x<0?7:x>0?1:0;
+        if(y>0) return x<0?5:x>0?3:4;
+        return x<0?6:x>0?2:8;
+    }
+    static byte[] gamepad(PadState s) {
+        // HID Button usages are one-based. Use Android's conventional values.
+        int[] usage={1,2,4,5,7,8,11,12,14,15,13,16};
+        int buttons=0;
+        for(int i=0;i<usage.length;i++) if((s.buttons&(1<<i))!=0) buttons|=1<<(usage[i]-1);
+        if(s.lt>0) buttons|=1<<8;
+        if(s.rt>0) buttons|=1<<9;
+        return ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN)
+            .putShort((short)buttons).put((byte)hat(s.buttons))
+            .putShort((short)axis(s.lx)).putShort((short)axis(s.ly))
+            .putShort((short)axis(s.rx)).putShort((short)axis(s.ry))
+            .put((byte)trigger(s.lt)).put((byte)trigger(s.rt)).array();
+    }
+    static byte[] mouse(int buttons,int dx,int dy) {
+        return ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN)
+            .put((byte)(buttons&3)).putShort((short)axis(dx)).putShort((short)axis(dy)).array();
+    }
+}

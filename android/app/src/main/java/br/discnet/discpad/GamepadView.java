@@ -14,7 +14,7 @@ final class GamepadView extends View {
     private static final int STICK_L=100, STICK_R=101, DPAD=102, LT=103, RT=104, EXIT=105,
         MOUSE=106, CLICK_L=107, CLICK_R=108;
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final PadConnection output;
+    private final PadOutput output;
     private final Runnable exit;
     private final SparseArray<Touch> fingers=new SparseArray<>();
     private float scale=1,offX,offY,mouseRemainderX,mouseRemainderY;
@@ -29,7 +29,7 @@ final class GamepadView extends View {
             this.id=id; this.x=this.originX=x; this.y=this.originY=y; this.started=time;
         }
     }
-    GamepadView(Context c,PadConnection output,Runnable exit) {
+    GamepadView(Context c,PadOutput output,Runnable exit) {
         super(c); this.output=output; this.exit=exit;
         setFocusable(true); setKeepScreenOn(true);
         setContentDescription("Controle DiscPad");

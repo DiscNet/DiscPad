@@ -27,10 +27,13 @@ BTN_TL2, BTN_TR2 = 0x138, 0x139
 SYN_REPORT = 0
 ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ = range(6)
 ABS_HAT0X, ABS_HAT0Y = 0x10, 0x11
+ABS_GAS, ABS_BRAKE = 0x09, 0x0A
 BUTTONS = (0x130, 0x131, 0x134, 0x133, 0x136, 0x137,
            0x13A, 0x13B, 0x13D, 0x13E, 0x13C, 0x2C0)
 AXES = (ABS_X, ABS_Y, ABS_RX, ABS_RY, ABS_Z, ABS_RZ, ABS_HAT0X, ABS_HAT0Y)
 AXIS_RANGES = ((-32767, 32767),) * 4 + ((0, 255),) * 2 + ((-1, 1),) * 2
+ANDROID_AXES = (ABS_X, ABS_Y, ABS_Z, ABS_RZ, ABS_BRAKE, ABS_GAS, ABS_HAT0X, ABS_HAT0Y)
+ANDROID_TRIGGER_AXES = (ABS_BRAKE, ABS_GAS)
 INPUT_EVENT = struct.Struct("@llHHi")
 INPUT_CONFIG = struct.Struct("=80sHHHHI" + "i" * 256)
 
@@ -71,7 +74,7 @@ class State:
 NEUTRAL = State()
 
 
-def changes(previous: State, current: State, analog_triggers=False, force=False):
+def changes(previous: State, current: State, analog_triggers=False, force=False, android=False):
     """Translate a snapshot to changed evdev events, ending with SYN_REPORT."""
     events = []
     for bit, key in enumerate(BUTTONS):
@@ -83,10 +86,12 @@ def changes(previous: State, current: State, analog_triggers=False, force=False)
                           (BTN_TR2, previous.rt, current.rt)):
         if force or bool(old) != bool(new):
             events.append((EV_KEY, key, int(bool(new))))
-    for key, old, new in zip(AXES, previous.axes(), current.axes()):
+    axes = ANDROID_AXES if android else AXES
+    triggers = ANDROID_TRIGGER_AXES if android else (ABS_Z, ABS_RZ)
+    for key, old, new in zip(axes, previous.axes(), current.axes()):
         # Digital triggers by default: generic game readers may otherwise treat
         # unsigned ABS_Z as the right-stick X, giving a permanent left input.
-        if key in (ABS_Z, ABS_RZ) and not analog_triggers:
+        if key in triggers and not analog_triggers:
             continue
         if force or old != new:
             events.append((EV_ABS, key, new))
@@ -164,11 +169,12 @@ class VirtualMouse:
 
 
 class VirtualPad:
-    def __init__(self, path="/dev/uinput", analog_triggers=False, enable_mouse=True):
+    def __init__(self, path="/dev/uinput", analog_triggers=False, enable_mouse=True, android=False):
         self.fd = os.open(path, os.O_WRONLY | os.O_CLOEXEC)
         self.previous = NEUTRAL
         self.created = False
         self.analog_triggers = analog_triggers
+        self.android = android
         self.mouse = None
         try:
             for event in (EV_KEY, EV_ABS):
@@ -176,8 +182,10 @@ class VirtualPad:
             for key in (*BUTTONS, BTN_TL2, BTN_TR2):
                 fcntl.ioctl(self.fd, _iow_int(101), key)  # UI_SET_KEYBIT
             minimum, maximum, fuzz, flat = ([0] * 64 for _ in range(4))
-            for axis, (lo, hi) in zip(AXES, AXIS_RANGES):
-                if axis in (ABS_Z, ABS_RZ) and not analog_triggers:
+            axes = ANDROID_AXES if android else AXES
+            triggers = ANDROID_TRIGGER_AXES if android else (ABS_Z, ABS_RZ)
+            for axis, (lo, hi) in zip(axes, AXIS_RANGES):
+                if axis in triggers and not analog_triggers:
                     continue
                 fcntl.ioctl(self.fd, _iow_int(103), axis)  # UI_SET_ABSBIT
                 minimum[axis], maximum[axis] = lo, hi
@@ -188,7 +196,7 @@ class VirtualPad:
                 raise OSError("Falha ao configurar dispositivo virtual")
             fcntl.ioctl(self.fd, _io(1))  # UI_DEV_CREATE
             self.created = True
-            send_events(self.fd, changes(NEUTRAL, NEUTRAL, self.analog_triggers, force=True))
+            send_events(self.fd, changes(NEUTRAL, NEUTRAL, self.analog_triggers, force=True, android=self.android))
             if enable_mouse:
                 self.mouse = VirtualMouse(path)
         except BaseException:
@@ -196,7 +204,7 @@ class VirtualPad:
             raise
 
     def apply(self, state: State):
-        send_events(self.fd, changes(self.previous, state, self.analog_triggers))
+        send_events(self.fd, changes(self.previous, state, self.analog_triggers, android=self.android))
         self.previous = state
         if self.mouse is not None:
             self.mouse.apply(state)
@@ -279,13 +287,27 @@ def handle_client(sock: socket.socket, key: str, pad, log=print,
 
 
 def local_addresses() -> list[str]:
+    addresses = []
     try:
         text = subprocess.check_output(["ip", "-4", "-o", "addr", "show", "scope", "global"],
                                        text=True, stderr=subprocess.DEVNULL)
-        return [f"{line.split()[1]}: {line.split()[3].split('/')[0]}"
+        addresses = [f"{line.split()[1]}: {line.split()[3].split('/')[0]}"
                 for line in text.splitlines() if len(line.split()) >= 4]
     except (OSError, subprocess.SubprocessError):
-        return []
+        pass
+    if addresses:
+        return addresses
+    # Android can restrict netlink/IP enumeration. A UDP connect asks the
+    # kernel for the selected source address without sending a packet.
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 9))
+            source = sock.getsockname()[0]
+            if source != "0.0.0.0":
+                addresses.append(f"rota padrão: {source}")
+    except OSError:
+        pass
+    return addresses
 
 
 class UsbLink:
@@ -343,8 +365,23 @@ class UsbLink:
             pass
 
 
+def uinput_path(explicit=None):
+    if explicit:
+        return explicit
+    candidates = ("/dev/uinput", "/dev/input/uinput")
+    for path in candidates:
+        if os.access(path, os.W_OK):
+            return path
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return "/dev/uinput"
+
+
 def main():
-    parser = argparse.ArgumentParser(description="DiscPad — gamepad virtual para Linux")
+    parser = argparse.ArgumentParser(description="DiscPad — receptor Linux / Android")
+    parser.add_argument("--android", action="store_true", help="Mapeamento de gamepad Android / Termux")
+    parser.add_argument("--uinput", help="Caminho do dispositivo uinput já autorizado")
     parser.add_argument("--bind", default=None, help="IP local de escuta (IPv4)")
     parser.add_argument("--usb", action="store_true", help="USB direto via ADB Reverse (só loopback)")
     parser.add_argument("--port", type=int, default=PORT, help="Porta TCP (padrão 27182)")
@@ -357,16 +394,21 @@ def main():
         parser.error("porta inválida")
     if args.usb and args.bind not in (None, "127.0.0.1"):
         parser.error("--usb aceita apenas --bind 127.0.0.1")
+    if args.usb and args.android:
+        parser.error("No Android, use rede local/hotspot ou Bluetooth HID; --usb usa ADB no Linux.")
     if args.usb and not shutil.which("adb"):
         parser.error("Instale android-tools (CachyOS/Arch: sudo pacman -S android-tools)")
     args.bind = args.bind or ("127.0.0.1" if args.usb else "0.0.0.0")
     usb = UsbLink(args.port) if args.usb else None
     try:
-        pad = DryPad() if args.dry_run else VirtualPad(analog_triggers=args.analog_triggers, enable_mouse=not args.no_mouse)
+        pad = DryPad() if args.dry_run else VirtualPad(path=uinput_path(args.uinput), analog_triggers=args.analog_triggers or args.android, enable_mouse=not args.no_mouse, android=args.android)
     except OSError as exc:
-        print(f"Não foi possível abrir /dev/uinput: {exc}\n"
-              "No CachyOS, execute sudo bash linux/install.sh e entre novamente na sessão.",
-              file=sys.stderr)
+        print(f"Não foi possível criar o dispositivo virtual: {exc}", file=sys.stderr)
+        if args.android:
+            print("O Android não disponibilizou uinput a este processo. Use o modo Bluetooth HID do app "
+                  "para jogos sem uinput, ou --dry-run para testar apenas a conexão.", file=sys.stderr)
+        else:
+            print("No CachyOS, execute sudo bash linux/install.sh e entre novamente na sessão.", file=sys.stderr)
         return 1
     key = secrets.token_hex(8)
     try:
@@ -374,15 +416,18 @@ def main():
             server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             server.bind((args.bind, args.port))
             server.listen(2)
-            print("\nDiscPad — receptor Linux" + (" (teste)" if args.dry_run else ""))
+            print("\nDiscPad — receptor " + ("Android/Termux" if args.android else "Linux") + (" (teste)" if args.dry_run else ""))
             print(f"Porta: {args.port}\nCódigo de pareamento: {key}")
             if usb:
                 print("Modo USB direto — sem Wi-Fi ou internet")
                 server.settimeout(2)
             else:
                 print("Endereços disponíveis:")
-                for addr in local_addresses():
+                addresses = local_addresses()
+                for addr in addresses:
                     print(f"  {addr}")
+                if not addresses:
+                    print("  Consulte o IP Wi-Fi nas configurações de rede do dispositivo.")
             if args.bind != "0.0.0.0":
                 print(f"Escutando apenas: {args.bind}")
             print("Aguardando o celular. Ctrl+C para encerrar.\n", flush=True)

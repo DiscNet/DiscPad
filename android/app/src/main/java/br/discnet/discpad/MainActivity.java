@@ -1,6 +1,15 @@
 package br.discnet.discpad;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.Manifest;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import java.util.List;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -19,6 +28,9 @@ public final class MainActivity extends Activity implements PadConnection.Listen
     private static final int BG=0xff111216, PANEL=0xff202127, INK=0xffefeff3,
         MUTED=0xff9b9da9, ACCENT=0xffbb9bff;
     private PadConnection session;
+    private HidPadConnection bluetooth;
+    private Button bluetoothButton;
+    private static final int BT_PERMISSIONS=42, BT_DISCOVERABLE=43, BT_ENABLE=44;
     private GamepadView pad;
     private TextView status;
     private Button connect;
@@ -35,14 +47,21 @@ public final class MainActivity extends Activity implements PadConnection.Listen
     @Override public void onResume() { super.onResume(); active=true; }
     @Override public void onPause() {
         active=false;
+        // Pairing confirmation may temporarily obscure the form. Keep the HID
+        // registration in that case, but always release an active gamepad.
+        if(bluetooth!=null&&pad==null) { super.onPause(); return; }
         retryCode="";
         disconnect();
         showPairing("Conexão encerrada ao sair do aplicativo.");
         super.onPause();
     }
+    @Override protected void onStop() {
+        if(bluetooth!=null) { disconnect();showPairing("Bluetooth encerrado ao sair do aplicativo."); }
+        super.onStop();
+    }
     @Override protected void onDestroy() { disconnect(); super.onDestroy(); }
     @Override public void onBackPressed() {
-        if(session!=null || pad!=null) { retryCode=""; disconnect(); showPairing(""); }
+        if(session!=null || bluetooth!=null || pad!=null) { retryCode=""; disconnect(); showPairing(""); }
         else super.onBackPressed();
     }
     @Override public void onWindowFocusChanged(boolean hasFocus) {
@@ -116,7 +135,7 @@ public final class MainActivity extends Activity implements PadConnection.Listen
         form.setPadding(dp(18),dp(15),dp(18),dp(15));
         form.setBackground(shape(PANEL,0xff30313a,15));
         layout.addView(form,new LinearLayout.LayoutParams(0,-2,1.10f));
-        form.addView(text("Conectar ao Linux",20,INK,true));
+        form.addView(text("Conectar ao receptor",20,INK,true));
         transport=new RadioGroup(this);
         transport.setOrientation(LinearLayout.HORIZONTAL);
         RadioButton wifi=new RadioButton(this), usb=new RadioButton(this);
@@ -133,12 +152,12 @@ public final class MainActivity extends Activity implements PadConnection.Listen
         LinearLayout addressGroup=new LinearLayout(this);
         addressGroup.setOrientation(LinearLayout.VERTICAL);
         form.addView(addressGroup,new LinearLayout.LayoutParams(-1,-2));
-        labelField(addressGroup,"Endereço IP do PC",host);
+        labelField(addressGroup,"Endereço IP do receptor",host);
         Runnable refreshMode=()->{
             addressGroup.setVisibility(usbMode?View.GONE:View.VISIBLE);
             info.setText(usbMode
                 ?"Conecte o cabo de dados e autorize a depuração USB no seu PC. Inicie discpad-receiver --usb no Linux. Digite a porta e o código do terminal. Não é necessário Wi-Fi."
-                :"Inicie discpad-receiver no Linux. Use a mesma rede Wi-Fi ou compartilhamento USB e digite o IP, a porta e o código do terminal.");
+                :"Inicie discpad-receiver no Linux ou no Termux. Use a mesma rede e digite o IP, a porta e o código. Para jogar no Android sem uinput, use Bluetooth HID.");
         };
         refreshMode.run();
         transport.setOnCheckedChangeListener((group,id)->{
@@ -152,6 +171,15 @@ public final class MainActivity extends Activity implements PadConnection.Listen
         connect.setTextColor(0xff18121f); connect.setBackground(shape(ACCENT,0,10));
         LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(-1,dp(46)); bp.topMargin=dp(16);
         form.addView(connect,bp); connect.setOnClickListener(v->connect());
+        bluetoothButton=new Button(this);
+        bluetoothButton.setText("Bluetooth HID (sem receiver)");
+        bluetoothButton.setAllCaps(false);bluetoothButton.setTextColor(INK);
+        bluetoothButton.setBackground(shape(0xff24252b,0xff454551,10));
+        LinearLayout.LayoutParams bt=new LinearLayout.LayoutParams(-1,dp(46));bt.topMargin=dp(8);
+        if(Build.VERSION.SDK_INT>=28) {
+            form.addView(bluetoothButton,bt);
+            bluetoothButton.setOnClickListener(v->beginBluetooth());
+        }
         status=text(message,13,MUTED,false);
         LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(-1,-2); sp.topMargin=dp(8);
         form.addView(status,sp);
@@ -159,6 +187,7 @@ public final class MainActivity extends Activity implements PadConnection.Listen
         setContentView(scroll);
     }
     private void connect() {
+        if(bluetooth!=null) return;
         String address=usbMode?"127.0.0.1":host.getText().toString().trim();
         String key=code.getText().toString().trim().toLowerCase(Locale.ROOT);
         int p;
@@ -174,19 +203,110 @@ public final class MainActivity extends Activity implements PadConnection.Listen
         retryCode=key;
         InputMethodManager imm=(InputMethodManager)getSystemService(Context.INPUT_METHOD_SERVICE);
         if(imm!=null) imm.hideSoftInputFromWindow(code.getWindowToken(),0);
-        connect.setEnabled(false);
+        connect.setEnabled(false);bluetoothButton.setEnabled(false);
         for(int i=0;i<transport.getChildCount();i++) transport.getChildAt(i).setEnabled(false);
         status.setText(usbMode?"Conectando via USB…":"Conectando…");
         session=new PadConnection(address,p,key,this);
         session.start();
     }
+    private BluetoothAdapter bluetoothAdapter() {
+        BluetoothManager manager=(BluetoothManager)getSystemService(Context.BLUETOOTH_SERVICE);
+        return manager==null?null:manager.getAdapter();
+    }
+    private void beginBluetooth() {
+        if(Build.VERSION.SDK_INT<28||session!=null) return;
+        if(bluetooth!=null) { chooseBluetoothHost();return; }
+        if(Build.VERSION.SDK_INT>=31 &&
+            (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)!=PackageManager.PERMISSION_GRANTED||
+             checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE)!=PackageManager.PERMISSION_GRANTED)) {
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT,
+                Manifest.permission.BLUETOOTH_ADVERTISE},BT_PERMISSIONS);
+            return;
+        }
+        BluetoothAdapter adapter=bluetoothAdapter();
+        if(adapter==null) {status.setText("Bluetooth indisponível.");return;}
+        try {
+            if(!adapter.isEnabled()) {
+                startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE),BT_ENABLE);
+                return;
+            }
+            Intent discover=new Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE);
+            discover.putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION,120);
+            startActivityForResult(discover,BT_DISCOVERABLE);
+        } catch(RuntimeException e) {status.setText("Não foi possível preparar Bluetooth.");}
+    }
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants) {
+        super.onRequestPermissionsResult(request,permissions,grants);
+        if(request!=BT_PERMISSIONS) return;
+        if(grants.length==2&&grants[0]==PackageManager.PERMISSION_GRANTED&&grants[1]==PackageManager.PERMISSION_GRANTED)
+            beginBluetooth();
+        else status.setText("Permissão de dispositivos próximos não concedida.");
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        if(request==BT_ENABLE) {
+            if(result==RESULT_OK)beginBluetooth();
+            else status.setText("Bluetooth desativado.");
+        } else if(request==BT_DISCOVERABLE) {
+            // Even if discovery is declined, existing bonds can be selected.
+            startHid();
+        }
+    }
+    private void startHid() {
+        BluetoothAdapter adapter=bluetoothAdapter();
+        if(Build.VERSION.SDK_INT<28||adapter==null||bluetooth!=null||session!=null)return;
+        connect.setEnabled(false);bluetoothButton.setEnabled(false);
+        status.setText("Preparando controle Bluetooth…");
+        bluetooth=new HidPadConnection(this,adapter,new HidPadConnection.Listener(){
+            @Override public void ready(HidPadConnection source) {
+                if(bluetooth!=source)return;
+                bluetoothButton.setText("Selecionar aparelho pareado");
+                bluetoothButton.setEnabled(true);
+                status.setText("No Android receptor, abra Bluetooth e procure este celular. Confirme o pareamento nos dois aparelhos. Se já estão pareados, selecione o receptor aqui.");
+            }
+            @Override public void connected(HidPadConnection source) {
+                if(bluetooth!=source)return;
+                openPad(source);
+            }
+            @Override public void ended(HidPadConnection source,String reason) {
+                if(bluetooth!=source)return;
+                bluetooth=null;showPairing(reason);
+            }
+        });
+        bluetooth.start();
+    }
+    private void chooseBluetoothHost() {
+        HidPadConnection source=bluetooth;
+        if(source==null)return;
+        List<BluetoothDevice> devices=source.bonded();
+        if(devices.isEmpty()) {
+            status.setText("Nenhum aparelho pareado. Procure este celular pelo Bluetooth do receptor.");
+            return;
+        }
+        String[] labels=new String[devices.size()];
+        for(int i=0;i<labels.length;i++) {
+            BluetoothDevice device=devices.get(i);
+            try { labels[i]=(device.getName()==null?"Dispositivo":device.getName())+" · "+device.getAddress(); }
+            catch(SecurityException e) {labels[i]="Dispositivo "+(i+1);}
+        }
+        new AlertDialog.Builder(this).setTitle("Conectar controle a")
+            .setItems(labels,(dialog,index)->{
+                if(bluetooth==source) {
+                    status.setText("Conectando Bluetooth…");
+                    source.connect(devices.get(index));
+                }
+            }).setNegativeButton("Cancelar",null).show();
+    }
+    private void openPad(PadOutput source) {
+        pad=new GamepadView(this,source,()->{
+            retryCode="";disconnect();showPairing("Desconectado.");
+        });
+        setContentView(pad); immersive();
+    }
     @Override public void connected(PadConnection source) {
         runOnUiThread(()->{
             if(session!=source || !active) return;
-            pad=new GamepadView(this,source,()->{
-                retryCode=""; disconnect(); showPairing("Desconectado.");
-            });
-            setContentView(pad); immersive();
+            openPad(source);
         });
     }
     @Override public void ended(PadConnection source,String message) {
@@ -199,5 +319,7 @@ public final class MainActivity extends Activity implements PadConnection.Listen
         if(pad!=null) { pad.neutralize(); pad=null; }
         PadConnection s=session; session=null;
         if(s!=null) s.close();
+        HidPadConnection h=bluetooth;bluetooth=null;
+        if(h!=null) h.close();
     }
 }

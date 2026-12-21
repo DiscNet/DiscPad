@@ -7,7 +7,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
-final class PadConnection implements AutoCloseable {
+final class PadConnection implements PadOutput {
     interface Listener {
         void connected(PadConnection session);
         void ended(PadConnection session, String message);
@@ -18,21 +18,21 @@ final class PadConnection implements AutoCloseable {
     private final AtomicReference<PadState> state = new AtomicReference<>(PadState.NEUTRAL);
     private volatile boolean stopped;
     private int dx,dy,mouseButtons,leftTaps,rightTaps,sentMouseButtons;
-    synchronized void mouseMove(int x,int y) {
+    @Override public synchronized void mouseMove(int x,int y) {
         dx=Math.max(-32767,Math.min(32767,dx+x));
         dy=Math.max(-32767,Math.min(32767,dy+y));
     }
-    synchronized void mouseButtons(int buttons) {
+    @Override public synchronized void mouseButtons(int buttons) {
         int missed=mouseButtons & ~buttons & ~sentMouseButtons;
         if((missed&1)!=0) mouseTap(false);
         if((missed&2)!=0) mouseTap(true);
         mouseButtons=buttons&3;
     }
-    synchronized void mouseTap(boolean right) {
+    @Override public synchronized void mouseTap(boolean right) {
         if(right) rightTaps=Math.min(4,rightTaps+1);
         else leftTaps=Math.min(4,leftTaps+1);
     }
-    synchronized void resetInputs() {
+    @Override public synchronized void resetInputs() {
         state.set(PadState.NEUTRAL);
         dx=dy=mouseButtons=leftTaps=rightTaps=sentMouseButtons=0;
     }
@@ -52,7 +52,7 @@ final class PadConnection implements AutoCloseable {
         thread=new Thread(this::run, "DiscPad-network");
         thread.start();
     }
-    void update(PadState s) { state.set(s); }
+    @Override public void update(PadState s) { state.set(s); }
     private void run() {
         String message="Desconectado";
         try (Socket s = new Socket()) {
@@ -73,7 +73,7 @@ final class PadConnection implements AutoCloseable {
             hello[3]=(byte)'2';
             output.write(mac.doFinal(hello));
             output.flush();
-            if(input.readUnsignedByte()!=1) throw new IOException("Código incorreto ou receptor antigo. Atualize o Linux para 0.2.0.");
+            if(input.readUnsignedByte()!=1) throw new IOException("Código incorreto ou receptor antigo. Atualize o receiver DiscPad.");
             s.setSoTimeout(1800);
             if(stopped) return;
             listener.connected(this);
@@ -96,7 +96,7 @@ final class PadConnection implements AutoCloseable {
             if(!stopped) {
                 if(e instanceof SocketTimeoutException) message="O receptor não respondeu.";
                 else if(e instanceof ConnectException) message="Conexão recusada. Verifique o IP e o receptor.";
-                else if(e instanceof UnknownHostException) message="Endereço do PC inválido.";
+                else if(e instanceof UnknownHostException) message="Endereço do receptor inválido.";
                 else message=e.getMessage()==null?"Conexão interrompida.":e.getMessage();
             }
         } finally {
